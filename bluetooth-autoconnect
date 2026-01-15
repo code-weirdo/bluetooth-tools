@@ -1,0 +1,42 @@
+#!/usr/bin/env python3
+
+from gi.repository import GLib
+from pydbus import SystemBus
+
+BLUEZ_SERVICE = 'org.bluez'
+BLUEZ_INTERFACE = "org.bluez.Device1"
+ADAPTER_PATH = '/org/bluez/hci0'
+
+bus = SystemBus()
+loop = GLib.MainLoop()
+mngr = bus.get(BLUEZ_SERVICE, "/")
+
+def reconnect_paired_devices():
+    for path, interfaces in mngr.GetManagedObjects().items():
+        if BLUEZ_INTERFACE in interfaces:
+            device_props = interfaces[BLUEZ_INTERFACE]
+            address = device_props.get("Address")
+            paired = device_props.get("Paired", True) and device_props.get("Trusted", True)
+            connected = device_props.get("Connected", True)
+            if paired and not connected:
+                print(f"Found disconnected paired device: {address}. Attempting tp connect...")
+                try:
+                    device = bus.get(BLUEZ_SERVICE, path)
+                    device.Connect()
+                except Exception as e:
+                    if "OperationAlreadyInProgress" in str(e):
+                        print(f"Connection already in progress for {address}.")
+                    else:
+                        print(f"Failed to connect to {address} -> {e}")
+    return True
+
+def main():
+    print("Watching for disconnected Bluetooth devices...")
+    GLib.timeout_add_seconds(10, reconnect_paired_devices)
+    try:
+        loop.run()
+    except KeyboardInterrupt:
+        loop.quit()
+
+if __name__ == "__main__":
+    main()

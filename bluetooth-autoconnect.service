@@ -1,0 +1,11 @@
+[Unit]
+Description=Bluetooth autoconnect service
+Before=bluetooth.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/bluetooth-autoconnect
+Restart=on-failure
+
+[Install]
+WantedBy=bluetooth.service

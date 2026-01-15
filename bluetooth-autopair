@@ -1,0 +1,129 @@
+#!/usr/bin/env python3
+
+import argparse
+import sys
+import time
+
+from gi.repository import GLib
+from pydbus import SystemBus
+
+BLUEZ_SERVICE = 'org.bluez'
+ADAPTER_PATH = '/org/bluez/hci0'
+AGENT_PATH = '/buetooth/autopair'
+
+# Define our bluetooth agent's introspection XML mapping to our AutoPairAgent class
+AGENT_XML = """
+<node>
+    <interface name="org.bluez.Agent1">
+        <method name="Release"/>
+        <method name="RequestPinCode"><arg direction="in" type="o" name="device"/><arg direction="out" type="s" name="pincode"/></method>
+        <method name="DisplayPinCode"><arg direction="in" type="o" name="device"/><arg direction="in" type="s" name="pincode"/></method>
+        <method name="RequestPasskey"><arg direction="in" type="o" name="device"/><arg direction="out" type="u" name="passkey"/></method>
+        <method name="DisplayPasskey"><arg direction="in" type="o" name="device"/><arg direction="in" type="u" name="passkey"/><arg direction="in" type="q" name="entered"/></method>
+        <method name="RequestConfirmation"><arg direction="in" type="o" name="device"/><arg direction="in" type="u" name="passkey"/></method>
+        <method name="RequestAuthorization"><arg direction="in" type="o" name="device"/></method>
+        <method name="AuthorizeService"><arg direction="in" type="o" name="device"/><arg direction="in" type="s" name="uuid"/></method>
+        <method name="Cancel"/>
+    </interface>
+</node>
+"""
+
+# Handle the pydbus events
+class AutoPairAgent(object):
+    dbus = AGENT_XML
+
+    def __init__(self, pin):
+        self.pin = pin
+
+    def RequestPinCode(self, device):
+        print(f"Requesting PIN Code for {device}: Sending {self.pin}")
+        return str(self.pin)
+
+    def RequestPasskey(self, device):
+        print(f"Requesting Passkey for {device}: Sending {self.pin}")
+        return int(self.pin)
+
+    def RequestConfirmation(self, device, passkey):
+        print(f"Auto-confirming passkey {passkey} for {device}")
+        return
+
+    def Release(self): pass
+    def DisplayPinCode(self, device, pincode): pass
+    def DisplayPasskey(self, device, passkey, entered): pass
+    def RequestConfirmation(self, device, passkey): pass
+    def RequestAuthorization(self, device): pass
+    def AuthorizeService(self, device, uuid): pass
+    def Cancel(self): pass
+
+def pair_device(bus, adapter, target_address, scan_timeout, loop):
+    device_path = f"{ADAPTER_PATH}/dev_{target_address.replace(':', '_')}"
+
+    # Start the scan
+    try:
+        print(f"Scanning for device: {device_path}")
+        adapter.StartDiscovery()
+        time.sleep(scan_timeout) 
+    except Exception as e:
+        print(f"Warning during scan: {e}")
+
+    # Pair and trust the device if we found it
+    try:
+        try:
+            device = bus.get(BLUEZ_SERVICE, device_path)
+        except KeyError:
+            print("Device not found in scan results. Is it in pairing mode?")
+            sys.exit(1)
+
+        print(f"Found device: {device.Name} ({device.Address})")
+
+        if not device.Paired:
+            device.Pair()
+            print("Paired successfully.")
+        else:
+            print("Already paired.")
+
+        if not device.Trusted:
+            device.Trusted = True
+            print("Trusted successfully.")
+        else:
+            print("Already trusted.")
+            
+    except Exception as e:
+        print(f"Error during pairing process: {e}")
+        sys.exit(1)
+    finally:
+        try:
+            adapter.StopDiscovery()
+        except:
+            pass
+        loop.quit()
+
+def main():
+    # Parse our command line arguments
+    parser = argparse.ArgumentParser(description="Headless Bluetooth Pairing Utility")
+    parser.add_argument("address", help="MAC address of the device (XX:XX:XX:XX:XX:XX)")
+    parser.add_argument("--timeout", default="10", help="Scanning time in seconds (default: 10)")
+    parser.add_argument("--pin", default="0000", help="Pairing PIN or Passkey (default: 0000)")
+    args = parser.parse_args()
+
+    # Setup our bluetooth autopair agent
+    bus = SystemBus()
+    loop = GLib.MainLoop()
+    agent = AutoPairAgent(args.pin)
+    bus.publish("com.codeweirdo.bluetooth.autopair", (AGENT_PATH, agent))
+    
+    # Register our agent with bluez
+    agent_manager = bus.get(BLUEZ_SERVICE, '/org/bluez')
+    agent_manager.RegisterAgent(AGENT_PATH, "NoInputNoOutput")
+    agent_manager.RequestDefaultAgent(AGENT_PATH)
+
+    # Get the adapter and schedule the pairing logic to run in the loop
+    adapter = bus.get(BLUEZ_SERVICE, ADAPTER_PATH)
+    GLib.idle_add(pair_device, bus, adapter, args.address, int(args.timeout), loop)
+    try:
+        loop.run()
+    except KeyboardInterrupt:
+        loop.quit()
+
+if __name__ == "__main__":
+    main()
